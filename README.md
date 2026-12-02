@@ -1,6 +1,6 @@
-# Enemy Radar source (0.1.4)
+# Enemy Radar Extended source (0.1.0)
 
-Enemy Radar is a Deep Rock Galactic mod with a circular 10-metre horizontal radar. Mod Hub exposes positioning, refresh rate, radar and marker size and opacity, friendly marks, and the border. Preferences persist in the EnemyRadarPreferences save slot.
+Enemy Radar is a Deep Rock Galactic mod with a circular radar with an adjustable horizontal range of 10 to 25 metres (default 10). Mod Hub exposes positioning, refresh rate, radar and marker size and opacity, friendly marks, and the border. Preferences persist in the EnemyRadarExtendedPreferences save slot.
 
 This tree contains the editable Unreal Blueprint assets, the C++ editor commandlet that authored and modified their graphs, and a small JavaScript reference model for contact projection. The shipped game runs the cooked Blueprints. The C++ commandlet is an editor tool, and the JavaScript file is a reference model.
 
@@ -22,7 +22,7 @@ $cook = Join-Path (Get-Location) 'Saved/EnemyRadarCook'
 & "$ue/Binaries/Win64/UE4Editor-Cmd.exe" $project -run=Cook -TargetPlatform=WindowsNoEditor "-CookDir=$PWD/Content/EnemyRadar" "-OutputDir=$cook" -CookNoMaps -NoDefaultMaps -SkipCookingEditorContent -unattended -nullrhi -nosound
 ```
 
-Create an UnrealPak response file mapping the cooked FSD/AssetRegistry.bin to ../../../FSD/AssetRegistry.bin and the cooked FSD/Content/EnemyRadar files to ../../../FSD/Content/EnemyRadar/. Include files that correspond to the assets in this tree, including their cooked companion files. Run UnrealPak with -Create pointing to the response file and name the output EnemyRadar_P.pak. Put the PAK in a ZIP for distribution.
+Create an UnrealPak response file mapping the cooked FSD/AssetRegistry.bin to ../../../FSD/AssetRegistry.bin and the cooked FSD/Content/EnemyRadar files to ../../../FSD/Content/EnemyRadar/. Include files that correspond to the assets in this tree, including their cooked companion files. Run UnrealPak with -Create pointing to the response file and name the output EnemyRadarExtended_P.pak. Put the PAK in a ZIP for distribution.
 
 ## Where to start
 
@@ -33,3 +33,5 @@ Create an UnrealPak response file mapping the cooked FSD/AssetRegistry.bin to ..
 - radar.mjs is useful for checking the range cutoff and the yaw-relative projection without launching Unreal.
 
 Enemy Radar was inspired by the earlier EnemyRadar mod and developed with AI assistance. Obtain the template, Unreal Engine, game, and Mod Hub from their respective projects.
+
+Enable only one Enemy Radar edition at a time because both editions share Unreal asset paths. The editable assets already include the changes authored by AddExtendedRange.
