@@ -88,6 +88,92 @@ bool Connect(const UEdGraph* Graph, UEdGraphPin* First, UEdGraphPin* Second)
 int32 UEnemyRadarAuthoringCommandlet::Main(const FString& Params)
 {
 
+    if (Params.Contains(TEXT("-RetryExtendedHudMount")))
+    {
+        auto* Cave = LoadObject<UBlueprint>(nullptr,TEXT("/Game/EnemyRadarExtended/InitCave.InitCave"));
+        if (!Cave || Cave->UbergraphPages.Num()!=1) { return 1; }
+        auto* Graph = Cave->UbergraphPages[0];
+        const FName Then = UEdGraphSchema_K2::PN_Then;
+        const FName Exec = UEdGraphSchema_K2::PN_Execute;
+        TArray<UK2Node_CallFunction*> Calls;
+        Graph->GetNodesOfClass(Calls);
+        auto** Timer = Calls.FindByPredicate([](const auto* N) {
+            auto* Name = N->FindPin(TEXT("FunctionName"));
+            return N->FunctionReference.GetMemberName()==TEXT("K2_SetTimer")
+                && Name && Name->DefaultValue==TEXT("RefreshRadarTargets");
+        });
+        TArray<UK2Node_CustomEvent*> Events;
+        Graph->GetNodesOfClass(Events);
+        auto** Refresh = Events.FindByPredicate([](const auto* N) {
+            return N->CustomFunctionName==TEXT("RefreshRadarTargets");
+        });
+        if (!Timer || !Refresh) { return 1; }
+        auto* Startup = (*Timer)->FindPinChecked(Then);
+        auto* Tick = (*Refresh)->FindPinChecked(Then);
+        if (Startup->LinkedTo.Num()!=1 || Tick->LinkedTo.Num()!=1) { return 1; }
+        auto* Mount = Startup->LinkedTo[0];
+        auto* Scan = Tick->LinkedTo[0];
+        auto* ControllerGuard = Cast<UK2Node_IfThenElse>(Mount->GetOwningNode());
+        if (!ControllerGuard || ControllerGuard->GetElsePin()->LinkedTo.Num()) { return 1; }
+
+        auto* Hud = AddNode<UK2Node_VariableGet>(Graph,-310,1050);
+        Hud->VariableReference.SetSelfMember(TEXT("RadarHudWidget"));
+        Hud->AllocateDefaultPins();
+        auto* Mounted = Call(Graph,UUserWidget::StaticClass()->FindFunctionByName(TEXT("IsInViewport")),-90,1050);
+        auto* Valid = Call(Graph,UKismetSystemLibrary::StaticClass()->FindFunctionByName(TEXT("IsValid")),-300,1180);
+        auto* HasWidget = AddNode<UK2Node_IfThenElse>(Graph,20,880);
+        auto* InViewport = AddNode<UK2Node_IfThenElse>(Graph,220,880);
+        HasWidget->AllocateDefaultPins();
+        InViewport->AllocateDefaultPins();
+        Startup->BreakAllPinLinks();
+        Tick->BreakAllPinLinks();
+        if (!Connect(Graph,Hud->GetValuePin(),Valid->FindPin(TEXT("Object")))
+            || !Connect(Graph,Hud->GetValuePin(),Mounted->FindPin(UEdGraphSchema_K2::PN_Self))
+            || !Connect(Graph,Tick,HasWidget->FindPin(Exec))
+            || !Connect(Graph,Valid->GetReturnValuePin(),HasWidget->GetConditionPin())
+            || !Connect(Graph,HasWidget->GetThenPin(),InViewport->FindPin(Exec))
+            || !Connect(Graph,Mounted->GetReturnValuePin(),InViewport->GetConditionPin())
+            || !Connect(Graph,HasWidget->GetElsePin(),Mount)
+            || !Connect(Graph,InViewport->GetElsePin(),Mount)
+            || !Connect(Graph,InViewport->GetThenPin(),Scan)) { return 1; }
+        FKismetEditorUtilities::CompileBlueprint(Cave);
+        auto* Package = Cave->GetOutermost();
+        const auto File = FPackageName::LongPackageNameToFilename(Package->GetName(),FPackageName::GetAssetPackageExtension());
+        return Cave->Status != BS_Error && UPackage::SavePackage(Package,Cave,RF_Public | RF_Standalone,*File) ? 0 : 1;
+    }
+
+    if (Params.Contains(TEXT("-UseExtendedLandingFlag")))
+    {
+        auto* Cave = LoadObject<UBlueprint>(nullptr,TEXT("/Game/EnemyRadarExtended/InitCave.InitCave"));
+        auto* Transport = LoadObject<UClass>(nullptr,TEXT("/Script/FSD.TeamTransport"));
+        auto* HasLanded = Transport ? Transport->FindFunctionByName(TEXT("GetHasLanded")) : nullptr;
+        if (!Cave || !HasLanded || Cave->UbergraphPages.Num()!=1) { return 1; }
+        auto* Graph = Cave->UbergraphPages[0];
+        TArray<UK2Node_VariableGet*> Gets;
+        Graph->GetNodesOfClass(Gets);
+        auto** Match = Gets.FindByPredicate([](const auto* N) {
+            return N->VariableReference.GetMemberName() == TEXT("TransportState");
+        });
+        if (!Match) { return 1; }
+        auto* State = *Match;
+        auto* Object = State->FindPin(UEdGraphSchema_K2::PN_Self);
+        if (!Object || Object->LinkedTo.Num()!=1 || State->GetValuePin()->LinkedTo.Num()!=1) { return 1; }
+        auto* Equality = Cast<UK2Node_EnumEquality>(State->GetValuePin()->LinkedTo[0]->GetOwningNode());
+        if (!Equality || Equality->FindPinChecked(UEdGraphSchema_K2::PN_ReturnValue)->LinkedTo.Num()!=1) { return 1; }
+        auto* Condition = Equality->FindPinChecked(UEdGraphSchema_K2::PN_ReturnValue)->LinkedTo[0];
+        auto* Check = Call(Graph,HasLanded,State->NodePosX,State->NodePosY);
+        Equality->BreakAllNodeLinks();
+        if (!Connect(Graph,Object->LinkedTo[0],Check->FindPin(UEdGraphSchema_K2::PN_Self))
+            || !Connect(Graph,Check->GetReturnValuePin(),Condition)) { return 1; }
+        Graph->RemoveNode(Equality);
+        State->BreakAllNodeLinks();
+        Graph->RemoveNode(State);
+        FKismetEditorUtilities::CompileBlueprint(Cave);
+        auto* Package = Cave->GetOutermost();
+        const auto File = FPackageName::LongPackageNameToFilename(Package->GetName(),FPackageName::GetAssetPackageExtension());
+        return Cave->Status != BS_Error && UPackage::SavePackage(Package,Cave,RF_Public | RF_Standalone,*File) ? 0 : 1;
+    }
+
     if (Params.Contains(TEXT("-AddExtendedRange")))
     {
         auto* Page = LoadObject<UWidgetBlueprint>(nullptr,TEXT("/Game/EnemyRadar/WBP_RadarSettings.WBP_RadarSettings"));
@@ -1711,7 +1797,7 @@ int32 UEnemyRadarAuthoringCommandlet::Main(const FString& Params)
 
     if (Params.Contains(TEXT("-ValidateRadarDots")))
     {
-        UClass* Class = LoadObject<UClass>(nullptr, TEXT("/Game/EnemyRadar/WBP_EnemyRadar.WBP_EnemyRadar_C"));
+        UClass* Class = LoadObject<UClass>(nullptr, TEXT("/Game/EnemyRadarExtended/WBP_EnemyRadar.WBP_EnemyRadar_C"));
         UFunction* Draw = Class ? Class->FindFunctionByName(TEXT("DrawRadarTeam")) : nullptr;
         FObjectProperty* PlayerArg = Draw ? FindFProperty<FObjectProperty>(Draw, TEXT("Player")) : nullptr;
         FObjectProperty* PanelArg = Draw ? FindFProperty<FObjectProperty>(Draw, TEXT("Panel")) : nullptr;
@@ -2617,19 +2703,3 @@ int32 UEnemyRadarAuthoringCommandlet::Main(const FString& Params)
     const bool Saved = UPackage::SavePackage(Package, Blueprint, RF_Public | RF_Standalone, *Filename);
     return Saved ? 0 : 1;
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
