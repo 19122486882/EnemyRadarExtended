@@ -87,6 +87,797 @@ bool Connect(const UEdGraph* Graph, UEdGraphPin* First, UEdGraphPin* Second)
 
 int32 UEnemyRadarAuthoringCommandlet::Main(const FString& Params)
 {
+    if (Params.Contains(TEXT("-BoostDirectionWarning")))
+    {
+        auto* Hud=LoadObject<UWidgetBlueprint>(nullptr,TEXT("/Game/EnemyRadarExtended/WBP_EnemyRadar.WBP_EnemyRadar"));
+        auto* Page=LoadObject<UWidgetBlueprint>(nullptr,TEXT("/Game/EnemyRadarExtended/WBP_RadarSettings.WBP_RadarSettings"));
+        if (!Hud || !Page) { return 1; }
+        auto* Ring=Cast<UCanvasPanel>(Hud->WidgetTree->FindWidget(TEXT("DirectionRing")));
+        auto* Spin=Cast<USpinBox>(Page->WidgetTree->FindWidget(TEXT("DirectionIntensity")));
+        if (!Ring || Ring->GetChildrenCount()!=8 || !Spin) { return 1; }
+        for (auto* Segment : Ring->GetAllChildren())
+        {
+            auto* Slot=CastChecked<UCanvasPanelSlot>(Segment->Slot);
+            Slot->SetSize(FVector2D(88,18));
+            Segment->SetRenderTransformPivot(FVector2D(.5f,.5f+165.f/18.f));
+        }
+        Spin->SetMaxSliderValue(150);
+        Spin->SetMaxValue(150);
+        auto* Events=Page->UbergraphPages[0];
+        TArray<UK2Node_CustomEvent*> CustomEvents;
+        Events->GetNodesOfClass(CustomEvents);
+        auto** Apply=CustomEvents.FindByPredicate([](const auto* N){
+            return N->CustomFunctionName==TEXT("ApplyDirectionIntensity");
+        });
+        if (!Apply) { return 1; }
+        TArray<UK2Node_CallFunction*> SettingsCalls;
+        Events->GetNodesOfClass(SettingsCalls);
+        auto** Clamp=SettingsCalls.FindByPredicate([](const auto* N){
+            auto* Value=N->FindPin(TEXT("Value"));
+            return N->FunctionReference.GetMemberName()==TEXT("FClamp") && Value
+                && Value->LinkedTo.ContainsByPredicate([](const auto* Pin){return Pin->PinName==TEXT("NewIntensity")
+                    && Cast<UK2Node_CustomEvent>(Pin->GetOwningNode())
+                    && CastChecked<UK2Node_CustomEvent>(Pin->GetOwningNode())->CustomFunctionName==TEXT("ApplyDirectionIntensity");});
+        });
+        if (!Clamp) { UE_LOG(LogTemp,Error,TEXT("Intensity clamp missing")); return 1; }
+        (*Clamp)->FindPinChecked(TEXT("Max"))->DefaultValue=TEXT("150");
+        auto** Draw=Hud->FunctionGraphs.FindByPredicate([](const auto* G){return G->GetFName()==TEXT("DrawRadarTeam");});
+        if (!Draw) { return 1; }
+        TArray<UK2Node_CallFunction*> Calls;
+        (*Draw)->GetNodesOfClass(Calls);
+        auto** Map=Calls.FindByPredicate([](const auto* N){return N->FunctionReference.GetMemberName()==TEXT("MapRangeClamped") && N->FindPinChecked(TEXT("OutRangeB"))->DefaultValue==TEXT("0.15");});
+        if (!Map) { return 1; }
+        auto** Divide=Calls.FindByPredicate([](const auto* N){
+            auto* A=N->FindPin(TEXT("A"));
+            return N->FunctionReference.GetMemberName()==TEXT("Divide_FloatFloat") && A
+                && A->LinkedTo.ContainsByPredicate([](const auto* Pin){return Pin->PinName==TEXT("DirectionIntensity");});
+        });
+        if (!Divide) { UE_LOG(LogTemp,Error,TEXT("Intensity scale missing")); return 1; }
+        (*Divide)->FindPinChecked(TEXT("B"))->DefaultValue=TEXT("150");
+        (*Map)->FindPinChecked(TEXT("OutRangeB"))->DefaultValue=TEXT("0.5");
+        check(100.f/150.f*.5f > .15f);
+        for (UBlueprint* BP : {Hud,Page})
+        {
+            FKismetEditorUtilities::CompileBlueprint(BP);
+            auto* Pkg=BP->GetOutermost();
+            const auto File=FPackageName::LongPackageNameToFilename(Pkg->GetName(),FPackageName::GetAssetPackageExtension());
+            if (BP->Status==BS_Error || !UPackage::SavePackage(Pkg,BP,RF_Public|RF_Standalone,*File)) { return 1; }
+        }
+        return 0;
+    }
+
+    if (Params.Contains(TEXT("-AlignRadarSettings")))
+    {
+        auto* Page=LoadObject<UWidgetBlueprint>(nullptr,TEXT("/Game/EnemyRadarExtended/WBP_RadarSettings.WBP_RadarSettings"));
+        if (!Page) { return 1; }
+        const auto Place=[&](FName Name,float X,float Y,float Width,float Height)
+        {
+            auto* Widget=Page->WidgetTree->FindWidget(Name);
+            auto* Slot=Widget ? Cast<UCanvasPanelSlot>(Widget->Slot) : nullptr;
+            if (!Slot) { return false; }
+            Slot->SetAutoSize(false);
+            Slot->SetAnchors(FAnchors(0,0));
+            Slot->SetAlignment(FVector2D::ZeroVector);
+            Slot->SetOffsets(FMargin(X,Y,Width,Height));
+            const auto Box=Slot->GetOffsets();
+            return Box.Left==X && Box.Top==Y && Box.Right==Width && Box.Bottom==Height;
+        };
+        struct FRow { const TCHAR* Label; const TCHAR* Input; const TCHAR* Text; int32 Y; };
+        const FRow Rows[] = {
+            {TEXT("PositionXLabel"),TEXT("PositionX"),TEXT("Horizontal position (%)"),42},
+            {TEXT("PositionYLabel"),TEXT("PositionY"),TEXT("Vertical position (%)"),80},
+            {TEXT("RefreshRateLabel"),TEXT("RefreshRate"),TEXT("Refresh rate (Hz)"),118},
+            {TEXT("OpacityLabel"),TEXT("RadarOpacityInput"),TEXT("Radar opacity (%)"),156},
+            {TEXT("RadarSizeLabel"),TEXT("RadarSize"),TEXT("Radar size (%)"),194},
+            {TEXT("ShowBorderLabel"),TEXT("ShowBorder"),TEXT("Show border"),232},
+            {TEXT("MarkerSizeLabel"),TEXT("MarkerSize"),TEXT("Marker size (%)"),344},
+            {TEXT("MarkerOpacityLabel"),TEXT("MarkerOpacity"),TEXT("Marker opacity (%)"),382},
+            {TEXT("ShowTeamLabel"),TEXT("ShowTeam"),TEXT("Show teammates"),420},
+            {TEXT("SteadyMarkersLabel"),TEXT("SteadyMarkers"),TEXT("Steady markers (0 / 1)"),458},
+            {TEXT("DirectionIntensityLabel"),TEXT("DirectionIntensity"),TEXT("Intensity (%) · 0 = off"),532},
+            {TEXT("DirectionArcLimitLabel"),TEXT("DirectionArcLimit"),TEXT("Maximum arcs"),570},
+            {TEXT("DirectionArcStyleLabel"),TEXT("DirectionArcStyle"),TEXT("Arc style: 0 Arc / 1 Glow / 2 Tip"),608}
+        };
+        if (!Place(TEXT("RadarRangeLabel"),16,270,306,32) || !Place(TEXT("RadarRangeMetres"),346,270,150,32)) { return 1; }
+        if (!Place(TEXT("RadarHeading"),16,12,306,24)
+            || !Place(TEXT("MarkersHeading"),16,314,306,24)
+            || !Place(TEXT("DirectionHeading"),16,502,306,24)) { return 1; }
+        int32 PreviousBottom=36;
+        for (const auto& Row : Rows)
+        {
+            if (Row.Y < PreviousBottom) { return 1; }
+            PreviousBottom=Row.Y+32;
+        }
+        for (const auto& Row : Rows)
+        {
+            if (!Place(Row.Label,16,Row.Y,306,32) || !Place(Row.Input,346,Row.Y,150,32))
+            {
+                UE_LOG(LogTemp,Error,TEXT("Missing or invalid settings row: %s"),Row.Label);
+                return 1;
+            }
+            auto* Label=CastChecked<UTextBlock>(Page->WidgetTree->FindWidget(Row.Label));
+            Label->SetText(FText::FromString(Row.Text));
+            auto Font=Label->Font;
+            Font.Size=Row.Y==608 ? 16 : 19;
+            Label->SetFont(Font);
+        }
+        FKismetEditorUtilities::CompileBlueprint(Page);
+        auto* Package=Page->GetOutermost();
+        const auto File=FPackageName::LongPackageNameToFilename(Package->GetName(),FPackageName::GetAssetPackageExtension());
+        return Page->Status!=BS_Error && UPackage::SavePackage(Package,Page,RF_Public|RF_Standalone,*File) ? 0 : 1;
+    }
+
+    if (Params.Contains(TEXT("-SlideDirectionSegments")))
+    {
+        auto* Hud = LoadObject<UWidgetBlueprint>(nullptr,TEXT("/Game/EnemyRadarExtended/WBP_EnemyRadar.WBP_EnemyRadar"));
+        auto* Ring = Hud ? Cast<UCanvasPanel>(Hud->WidgetTree->FindWidget(TEXT("DirectionRing"))) : nullptr;
+        if (!Ring || Ring->GetChildrenCount()!=8) { return 1; }
+        for (auto* Widget : Ring->GetAllChildren())
+        {
+            auto* Slot=CastChecked<UCanvasPanelSlot>(Widget->Slot);
+            Slot->SetPosition(FVector2D(200,35));
+            Widget->SetRenderTransformPivot(FVector2D(.5f, .5f+165.f/Slot->GetSize().Y));
+            Widget->SetRenderTransformAngle(0);
+        }
+        auto** Found=Hud->FunctionGraphs.FindByPredicate([](const auto* G){return G->GetFName()==TEXT("DrawRadarTeam");});
+        if (!Found) { return 1; }
+        auto* G=*Found;
+        TArray<UK2Node_CallFunction*> Calls;
+        G->GetNodesOfClass(Calls);
+        const auto Find=[&](FName Name)->UK2Node_CallFunction* {
+            auto** N=Calls.FindByPredicate([&](auto* C){return C->FunctionReference.GetMemberName()==Name;});
+            return N ? *N : nullptr;
+        };
+        const auto Exec=UEdGraphSchema_K2::PN_Execute;
+        const auto Then=UEdGraphSchema_K2::PN_Then;
+        const auto Self=UEdGraphSchema_K2::PN_Self;
+        auto* Max=Find(TEXT("FMax"));
+        auto* Angle=Find(TEXT("DegAtan2"));
+        if (!Max || !Angle || Max->GetReturnValuePin()->LinkedTo.Num()!=1) { return 1; }
+        auto* Paint=CastChecked<UK2Node_CallFunction>(Max->GetReturnValuePin()->LinkedTo[0]->GetOwningNode());
+        auto* Before=Paint->FindPinChecked(Exec);
+        auto* Target=Paint->FindPinChecked(Self);
+        auto* Current=Max->FindPinChecked(TEXT("A"));
+        auto* Incoming=Max->FindPinChecked(TEXT("B"));
+        if (Before->LinkedTo.Num()!=1 || Target->LinkedTo.Num()!=1 || Current->LinkedTo.Num()!=1 || Incoming->LinkedTo.Num()!=1) { return 1; }
+        auto* Previous=Before->LinkedTo[0];
+        auto* Widget=Target->LinkedTo[0];
+        auto* Brightness=Incoming->LinkedTo[0];
+        auto* Compare=Call(G,UKismetMathLibrary::StaticClass()->FindFunctionByName(TEXT("GreaterEqual_FloatFloat")),3730,290);
+        auto* Gate=AddNode<UK2Node_IfThenElse>(G,3950,0);
+        Gate->AllocateDefaultPins();
+        auto* Rotate=Call(G,UWidget::StaticClass()->FindFunctionByName(TEXT("SetRenderTransformAngle")),4180,0);
+        Before->BreakAllPinLinks();
+        Max->FindPinChecked(TEXT("ReturnValue"))->BreakAllPinLinks();
+        if (!Connect(G,Current->LinkedTo[0],Compare->FindPin(TEXT("B")))
+            || !Connect(G,Brightness,Compare->FindPin(TEXT("A")))
+            || !Connect(G,Previous,Gate->FindPin(Exec))
+            || !Connect(G,Compare->GetReturnValuePin(),Gate->GetConditionPin())
+            || !Connect(G,Gate->GetThenPin(),Rotate->FindPin(Exec))
+            || !Connect(G,Widget,Rotate->FindPin(Self))
+            || !Connect(G,Angle->GetReturnValuePin(),Rotate->FindPin(TEXT("Angle")))
+            || !Connect(G,Rotate->FindPin(Then),Before)
+            || !Connect(G,Brightness,Paint->FindPin(TEXT("InOpacity")))) { return 1; }
+        Max->BreakAllNodeLinks();
+        G->RemoveNode(Max);
+        FKismetEditorUtilities::CompileBlueprint(Hud);
+        auto* Pkg=Hud->GetOutermost();
+        const auto File=FPackageName::LongPackageNameToFilename(Pkg->GetName(),FPackageName::GetAssetPackageExtension());
+        return Hud->Status!=BS_Error && UPackage::SavePackage(Pkg,Hud,RF_Public|RF_Standalone,*File) ? 0 : 1;
+    }
+
+    if (Params.Contains(TEXT("-RoundDirectionSegments")))
+    {
+        auto* Hud = LoadObject<UWidgetBlueprint>(nullptr,TEXT("/Game/EnemyRadarExtended/WBP_EnemyRadar.WBP_EnemyRadar"));
+        auto* Ring = Hud ? Cast<UCanvasPanel>(Hud->WidgetTree->FindWidget(TEXT("DirectionRing"))) : nullptr;
+        if (!Ring || Ring->GetChildrenCount()!=8) { return 1; }
+        const FString Path(TEXT("/Game/EnemyRadarExtended/T_DirectionArc"));
+        auto* Package = CreatePackage(*Path);
+        auto* Texture = NewObject<UTexture2D>(Package,TEXT("T_DirectionArc"),RF_Public|RF_Standalone);
+        constexpr int32 Width=136, Height=36;
+        TArray<FColor> Pixels;
+        for (int32 Y=0; Y<Height; ++Y)
+        {
+            for (int32 X=0; X<Width; ++X)
+            {
+                const float Across=(X+.5f)/2-34;
+                const float Radial=165+9-(Y+.5f)/2;
+                const float Radius=FMath::Sqrt(FMath::Square(Across)+FMath::Square(Radial));
+                const float Angle=FMath::Abs(FMath::Atan2(Across,Radial));
+                const float Stroke=FMath::Clamp(3.5f-FMath::Abs(Radius-165),0.f,1.f);
+                const float Tip=FMath::Clamp((.19f-Angle)/.055f,0.f,1.f);
+                Pixels.Emplace(255,255,255,FMath::RoundToInt(255*Stroke*Tip));
+            }
+        }
+        if (Pixels[0].A || Pixels[18*Width+68].A!=255 || Pixels[18*Width].A) { return 1; }
+        Texture->Source.Init(Width,Height,1,1,TSF_BGRA8,reinterpret_cast<const uint8*>(Pixels.GetData()));
+        Texture->CompressionSettings=TC_EditorIcon;
+        Texture->MipGenSettings=TMGS_NoMipmaps;
+        Texture->PostEditChange();
+        FAssetRegistryModule::AssetCreated(Texture);
+        const auto Save = [](UObject* Object)
+        {
+            auto* Pkg=Object->GetOutermost();
+            const auto File=FPackageName::LongPackageNameToFilename(Pkg->GetName(),FPackageName::GetAssetPackageExtension());
+            return UPackage::SavePackage(Pkg,Object,RF_Public|RF_Standalone,*File);
+        };
+        if (!Save(Texture)) { return 1; }
+        for (auto* Widget : Ring->GetAllChildren())
+        {
+            auto* Segment=Cast<UBorder>(Widget);
+            auto* Slot=Cast<UCanvasPanelSlot>(Widget->Slot);
+            if (!Segment || !Slot) { return 1; }
+            Segment->SetBrushFromTexture(Texture);
+            Slot->SetSize(FVector2D(68,18));
+        }
+        FKismetEditorUtilities::CompileBlueprint(Hud);
+        return Hud->Status!=BS_Error && Save(Hud) ? 0 : 1;
+    }
+
+    if (Params.Contains(TEXT("-AddDirectionHud")))
+    {
+        auto* Hud = LoadObject<UWidgetBlueprint>(nullptr,TEXT("/Game/EnemyRadarExtended/WBP_EnemyRadar.WBP_EnemyRadar"));
+        auto* Macros = LoadObject<UBlueprint>(nullptr,TEXT("/Engine/EditorBlueprintResources/StandardMacros.StandardMacros"));
+        if (!Hud || !Macros) { return 1; }
+        auto** Found = Hud->FunctionGraphs.FindByPredicate([](const auto* G){return G->GetFName()==TEXT("DrawRadarTeam");});
+        auto** Macro = Macros->MacroGraphs.FindByPredicate([](const auto* G){return G->GetFName()==TEXT("ForEachLoop");});
+        auto* Root = Cast<UCanvasPanel>(Hud->WidgetTree->RootWidget);
+        if (!Found || !Macro || !Root) { return 1; }
+        auto* Ring = Hud->WidgetTree->ConstructWidget<UCanvasPanel>(UCanvasPanel::StaticClass(),TEXT("DirectionRing"));
+        Ring->bIsVariable = true;
+        Ring->SetVisibility(ESlateVisibility::HitTestInvisible);
+        auto* RingSlot = Root->AddChildToCanvas(Ring);
+        RingSlot->SetAnchors(FAnchors(.5f,.5f));
+        RingSlot->SetAlignment(FVector2D(.5f,.5f));
+        RingSlot->SetSize(FVector2D(400,400));
+        for (int32 Index=0; Index<8; ++Index)
+        {
+            const float Angle = Index * PI / 4;
+            auto* Segment = Hud->WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(),
+                FName(*FString::Printf(TEXT("Direction%02d"),Index)));
+            Segment->SetBrushColor(FLinearColor(1,.035f,.025f,1));
+            Segment->SetRenderOpacity(0);
+            Segment->SetRenderTransformAngle(Index*45.f);
+            auto* Slot = Ring->AddChildToCanvas(Segment);
+            Slot->SetAlignment(FVector2D(.5f,.5f));
+            Slot->SetPosition(FVector2D(200+FMath::Sin(Angle)*165,200-FMath::Cos(Angle)*165));
+            Slot->SetSize(FVector2D(44,6));
+        }
+        FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Hud);
+        FKismetEditorUtilities::CompileBlueprint(Hud);
+        if (Hud->Status==BS_Error) { return 1; }
+        auto* G = *Found;
+        const auto Self=UEdGraphSchema_K2::PN_Self;
+        const auto Exec=UEdGraphSchema_K2::PN_Execute;
+        const auto Then=UEdGraphSchema_K2::PN_Then;
+        TArray<UK2Node_CallFunction*> Calls;
+        G->GetNodesOfClass(Calls);
+        const auto Find=[&](FName Name){
+            auto** N=Calls.FindByPredicate([&](auto* C){return C->FunctionReference.GetMemberName()==Name;});
+            return N ? *N : nullptr;
+        };
+        const auto Fn=[&](UClass* C,FName N){return Call(G,C->FindFunctionByName(N),0,0);};
+        const auto Math=[&](FName N){return Fn(UKismetMathLibrary::StaticClass(),N);};
+        const auto Get=[&](FName N){
+            auto* Node=AddNode<UK2Node_VariableGet>(G,0,0);
+            Node->VariableReference.SetSelfMember(N);
+            Node->AllocateDefaultPins();
+            return Node->GetValuePin();
+        };
+        auto* Position=Find(TEXT("SetPosition"));
+        auto* Components=Find(TEXT("BreakVector"));
+        auto* Delta=Find(TEXT("Subtract_VectorVector"));
+        auto* IsHostile=Find(TEXT("EqualEqual_ObjectObject"));
+        if (!Position || !Components || !Delta || !IsHostile || Position->FindPinChecked(Then)->LinkedTo.Num()!=1) { return 1; }
+        auto* HostileGate=Cast<UK2Node_IfThenElse>(Position->FindPinChecked(Then)->LinkedTo[0]->GetOwningNode());
+        if (!HostileGate || HostileGate->GetThenPin()->LinkedTo.Num()!=1) { return 1; }
+        auto* OldOpacity=HostileGate->GetThenPin()->LinkedTo[0]->GetOwningNode();
+        OldOpacity->BreakAllNodeLinks();
+        G->RemoveNode(OldOpacity);
+
+        auto* Children=Fn(UPanelWidget::StaticClass(),TEXT("GetAllChildren"));
+        auto* Reset=AddNode<UK2Node_MacroInstance>(G,0,0);
+        Reset->SetMacroGraph(*Macro);
+        Reset->AllocateDefaultPins();
+        auto* Clear=Fn(UWidget::StaticClass(),TEXT("SetRenderOpacity"));
+        Clear->FindPinChecked(TEXT("InOpacity"))->DefaultValue=TEXT("0");
+        TArray<UK2Node_FunctionEntry*> Entries;
+        G->GetNodesOfClass(Entries);
+        if (Entries.Num()!=1 || Entries[0]->FindPinChecked(Then)->LinkedTo.Num()!=1) { return 1; }
+        auto* Start=Entries[0]->FindPinChecked(Then);
+        auto* Draw=Start->LinkedTo[0];
+        Start->BreakAllPinLinks();
+        auto* ResetGate=AddNode<UK2Node_IfThenElse>(G,0,0);
+        ResetGate->AllocateDefaultPins();
+        if (!Connect(G,Get(TEXT("DirectionRing")),Children->FindPin(Self))
+            || !Connect(G,Start,ResetGate->FindPin(Exec))
+            || !Connect(G,IsHostile->GetReturnValuePin(),ResetGate->GetConditionPin())
+            || !Connect(G,ResetGate->GetElsePin(),Draw)
+            || !Connect(G,ResetGate->GetThenPin(),Reset->FindPin(TEXT("Exec")))
+            || !Connect(G,Children->GetReturnValuePin(),Reset->FindPin(TEXT("Array")))
+            || !Connect(G,Reset->FindPin(TEXT("Array Element")),Clear->FindPin(Self))
+            || !Connect(G,Reset->FindPin(TEXT("LoopBody")),Clear->FindPin(Exec))
+            || !Connect(G,Reset->FindPin(TEXT("Completed")),Draw)) { return 1; }
+
+        const auto Scalar=[&](FName Op,UEdGraphPin* Input,const TCHAR* B)->UEdGraphPin*
+        {
+            auto* N=Math(Op);
+            N->FindPinChecked(TEXT("B"))->DefaultValue=B;
+            return Connect(G,Input,N->FindPin(TEXT("A"))) ? N->GetReturnValuePin() : nullptr;
+        };
+        auto* Angle=Math(TEXT("DegAtan2"));
+        auto* Round=Math(TEXT("Round"));
+        auto* Item=AddNode<UK2Node_GetArrayItem>(G,0,0);
+        Item->AllocateDefaultPins();
+        auto* Distance=Math(TEXT("VSizeXY"));
+        auto* Strength=Math(TEXT("MapRangeClamped"));
+        Strength->FindPinChecked(TEXT("InRangeA"))->DefaultValue=TEXT("0");
+        Strength->FindPinChecked(TEXT("InRangeB"))->DefaultValue=TEXT("1000");
+        Strength->FindPinChecked(TEXT("OutRangeA"))->DefaultValue=TEXT("1");
+        Strength->FindPinChecked(TEXT("OutRangeB"))->DefaultValue=TEXT("0.15");
+        auto* Scale=Math(TEXT("Multiply_FloatFloat"));
+        auto* Current=Fn(UWidget::StaticClass(),TEXT("GetRenderOpacity"));
+        auto* Max=Math(TEXT("FMax"));
+        auto* Paint=Fn(UWidget::StaticClass(),TEXT("SetRenderOpacity"));
+        if (!Connect(G,Components->FindPin(TEXT("Y")),Angle->FindPin(TEXT("Y")))
+            || !Connect(G,Components->FindPin(TEXT("X")),Angle->FindPin(TEXT("X")))
+            || !Connect(G,Scalar(TEXT("Divide_FloatFloat"),Scalar(TEXT("Add_FloatFloat"),Angle->GetReturnValuePin(),TEXT("360")),TEXT("45")),Round->FindPin(TEXT("A")))
+            || !Connect(G,Children->GetReturnValuePin(),Item->GetTargetArrayPin())
+            || !Connect(G,Scalar(TEXT("Percent_IntInt"),Round->GetReturnValuePin(),TEXT("8")),Item->GetIndexPin())
+            || !Connect(G,Delta->GetReturnValuePin(),Distance->FindPin(TEXT("A")))
+            || !Connect(G,Scalar(TEXT("Multiply_FloatFloat"),Get(TEXT("RadarRangeMetres")),TEXT("100")),Strength->FindPin(TEXT("InRangeB")))
+            || !Connect(G,Distance->GetReturnValuePin(),Strength->FindPin(TEXT("Value")))
+            || !Connect(G,Strength->GetReturnValuePin(),Scale->FindPin(TEXT("A")))
+            || !Connect(G,Scalar(TEXT("Divide_FloatFloat"),Get(TEXT("DirectionIntensity")),TEXT("100")),Scale->FindPin(TEXT("B")))
+            || !Connect(G,Item->GetResultPin(),Current->FindPin(Self))
+            || !Connect(G,Current->GetReturnValuePin(),Max->FindPin(TEXT("A")))
+            || !Connect(G,Scale->GetReturnValuePin(),Max->FindPin(TEXT("B")))
+            || !Connect(G,Item->GetResultPin(),Paint->FindPin(Self))
+            || !Connect(G,Max->GetReturnValuePin(),Paint->FindPin(TEXT("InOpacity")))
+            || !Connect(G,HostileGate->GetThenPin(),Paint->FindPin(Exec))) { return 1; }
+        FKismetEditorUtilities::CompileBlueprint(Hud);
+        auto* Package=Hud->GetOutermost();
+        const auto File=FPackageName::LongPackageNameToFilename(Package->GetName(),FPackageName::GetAssetPackageExtension());
+        return Hud->Status!=BS_Error && UPackage::SavePackage(Package,Hud,RF_Public|RF_Standalone,*File) ? 0 : 1;
+    }
+
+    if (Params.Contains(TEXT("-AddDirectionSettings")) || Params.Contains(TEXT("-AddDirectionArcLimit")) || Params.Contains(TEXT("-AddSteadyMarkers")) || Params.Contains(TEXT("-AddArcStyle")))
+    {
+        auto* Page = LoadObject<UWidgetBlueprint>(nullptr,TEXT("/Game/EnemyRadarExtended/WBP_RadarSettings.WBP_RadarSettings"));
+        auto* Hud = LoadObject<UWidgetBlueprint>(nullptr,TEXT("/Game/EnemyRadarExtended/WBP_EnemyRadar.WBP_EnemyRadar"));
+        auto* Cave = LoadObject<UBlueprint>(nullptr,TEXT("/Game/EnemyRadarExtended/InitCave.InitCave"));
+        auto* Preferences = LoadObject<UBlueprint>(nullptr,TEXT("/Game/EnemyRadarExtended/BP_RadarPreferences.BP_RadarPreferences"));
+        auto* Rig = LoadObject<UBlueprint>(nullptr,TEXT("/Game/EnemyRadarExtended/InitSpacerig.InitSpacerig"));
+        auto* Macros = LoadObject<UBlueprint>(nullptr,TEXT("/Engine/EditorBlueprintResources/StandardMacros.StandardMacros"));
+        if (!Page || !Hud || !Cave || !Preferences || !Rig || !Macros) { return 1; }
+        const bool bLimit = Params.Contains(TEXT("-AddDirectionArcLimit"));
+        const bool bSteady = Params.Contains(TEXT("-AddSteadyMarkers"));
+        const bool bStyle = Params.Contains(TEXT("-AddArcStyle"));
+        const FName Range(bStyle ? TEXT("DirectionArcStyle") : bSteady ? TEXT("SteadyMarkers") : bLimit ? TEXT("DirectionArcLimit") : TEXT("DirectionIntensity"));
+        const FName ApplyName(bStyle ? TEXT("ApplyDirectionArcStyle") : bSteady ? TEXT("ApplySteadyMarkers") : bLimit ? TEXT("ApplyDirectionArcLimit") : TEXT("ApplyDirectionIntensity"));
+        const FName Exec = UEdGraphSchema_K2::PN_Execute;
+        const FName Then = UEdGraphSchema_K2::PN_Then;
+        const FName Self = UEdGraphSchema_K2::PN_Self;
+        FEdGraphPinType Float;
+        Float.PinCategory = UEdGraphSchema_K2::PC_Float;
+        for (UBlueprint* BP : {static_cast<UBlueprint*>(Hud),Preferences})
+        {
+            if (!FBlueprintEditorUtils::AddMemberVariable(BP,Range,Float,bStyle || bSteady ? TEXT("0.0") : bLimit ? TEXT("8.0") : TEXT("65.0"))) { return 1; }
+            FKismetEditorUtilities::CompileBlueprint(BP);
+            if (BP->Status == BS_Error) { return 1; }
+        }
+        const auto Fn = [](UEdGraph* G,UClass* Class,FName Name)
+        {
+            return Call(G,Class->FindFunctionByName(Name),0,0);
+        };
+        const auto Get = [&](UEdGraph* G,FName Name,UClass* Owner,UEdGraphPin* Object) -> UEdGraphPin*
+        {
+            auto* N = AddNode<UK2Node_VariableGet>(G,0,0);
+            if (Owner) { N->VariableReference.SetExternalMember(Name,Owner); }
+            else { N->VariableReference.SetSelfMember(Name); }
+            N->AllocateDefaultPins();
+            return (!Object || Connect(G,Object,N->FindPin(Self))) ? N->GetValuePin() : nullptr;
+        };
+        const auto Set = [&](UEdGraph* G,UClass* Owner,UEdGraphPin* Object,UEdGraphPin* Before,UEdGraphPin* Value) -> UEdGraphPin*
+        {
+            auto* N = AddNode<UK2Node_VariableSet>(G,0,0);
+            N->VariableReference.SetExternalMember(Range,Owner);
+            N->AllocateDefaultPins();
+            return Connect(G,Object,N->FindPin(Self)) && Connect(G,Before,N->FindPin(Exec))
+                && Connect(G,Value,N->FindPin(Range)) ? N->FindPin(Then) : nullptr;
+        };
+        auto* Root = CastChecked<UCanvasPanel>(Page->WidgetTree->RootWidget);
+        const auto AddHeading = [&](FName Name,const TCHAR* Text,float Y)
+        {
+            auto* Heading = Page->WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(),Name);
+            Heading->SetText(FText::FromString(Text));
+            auto Font = Heading->Font;
+            Font.Size = 17;
+            Heading->SetFont(Font);
+            Heading->SetColorAndOpacity(FSlateColor(FLinearColor(1.0f,0.58f,0.16f)));
+            auto* Slot = Root->AddChildToCanvas(Heading);
+            Slot->SetPosition(FVector2D(16,Y));
+            Slot->SetSize(FVector2D(400,26));
+        };
+        if (!bLimit && !bSteady && !bStyle) for (auto* Child : Root->GetAllChildren())
+        {
+            auto* Slot = CastChecked<UCanvasPanelSlot>(Child->Slot);
+            const auto Position = Slot->GetPosition();
+            Slot->SetPosition(Position + FVector2D(0,Position.Y >= 246 ? 56 : 28));
+        }
+        if (!bLimit && !bSteady && !bStyle) AddHeading(TEXT("RadarHeading"),TEXT("Radar"),9);
+        if (!bLimit && !bSteady && !bStyle) AddHeading(TEXT("MarkersHeading"),TEXT("Markers"),274);
+        float Y = 16;
+        if (!bLimit && !bSteady && !bStyle) for (auto* Child : Root->GetAllChildren())
+        {
+            auto* Slot = CastChecked<UCanvasPanelSlot>(Child->Slot);
+            Y = FMath::Max(Y,Slot->GetPosition().Y + 46);
+        }
+        if (!bLimit && !bSteady && !bStyle) { AddHeading(TEXT("DirectionHeading"),TEXT("Directional warning"),Y); Y += 29; }
+        if (bStyle) { Y = 608; }
+        auto* Label = Page->WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(),bStyle ? TEXT("DirectionArcStyleLabel") : bSteady ? TEXT("SteadyMarkersLabel") : bLimit ? TEXT("DirectionArcLimitLabel") : TEXT("DirectionIntensityLabel"));
+        Label->SetText(FText::FromString((bStyle ? TEXT("Arc style (0 Arc / 1 Glow / 2 Tip)") : bSteady ? TEXT("Steady markers (0 off, 1 on)") : bLimit ? TEXT("Maximum arcs") : TEXT("Intensity (%) · 0 = off"))));
+        auto Font = Label->Font;
+        Font.Size = bStyle ? 17 : 21;
+        Label->SetFont(Font);
+        auto* LabelSlot = Root->AddChildToCanvas(Label);
+        LabelSlot->SetPosition(FVector2D(16,Y));
+        LabelSlot->SetSize(FVector2D(310,34));
+        auto* Spin = Page->WidgetTree->ConstructWidget<USpinBox>(USpinBox::StaticClass(),Range);
+        Spin->bIsVariable = true;
+        Spin->SetMinValue(bLimit ? 1 : 0); Spin->SetMinSliderValue(bLimit ? 1 : 0);
+        Spin->SetMaxValue(bStyle ? 2 : bSteady ? 1 : bLimit ? 8 : 100); Spin->SetMaxSliderValue(bStyle ? 2 : bSteady ? 1 : bLimit ? 8 : 100);
+        Spin->SetDelta(1); Spin->SetValue(bStyle || bSteady ? 0 : bLimit ? 8 : 65);
+        auto* SpinSlot = Root->AddChildToCanvas(Spin);
+        SpinSlot->SetPosition(FVector2D(354,Y));
+        SpinSlot->SetSize(FVector2D(150,34));
+        FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Page);
+        FKismetEditorUtilities::CompileBlueprint(Page);
+        if (Page->Status == BS_Error) { return 1; }
+
+        UEdGraph* Macro = nullptr;
+        for (auto* G : Macros->MacroGraphs)
+        {
+            if (G->GetFName() == TEXT("ForEachLoop")) { Macro = G; }
+        }
+        if (!Macro) { return 1; }
+        auto* G = Page->UbergraphPages[0];
+        auto* Apply = AddNode<UK2Node_CustomEvent>(G,0,10600);
+        Apply->CustomFunctionName = ApplyName;
+        Apply->AllocateDefaultPins();
+        auto* Value = Apply->CreateUserDefinedPin(TEXT("NewIntensity"),Float,EGPD_Output);
+        auto* Clamp = Fn(G,UKismetMathLibrary::StaticClass(),TEXT("FClamp"));
+        Clamp->FindPinChecked(TEXT("Min"))->DefaultValue = bLimit ? TEXT("1") : TEXT("0");
+        Clamp->FindPinChecked(TEXT("Max"))->DefaultValue = bStyle ? TEXT("2") : bSteady ? TEXT("1") : bLimit ? TEXT("8") : TEXT("100");
+        if (!Connect(G,Value,Clamp->FindPin(TEXT("Value")))) { return 1; }
+        auto* Flow = Apply->FindPin(Then);
+        for (UBlueprint* BP : {static_cast<UBlueprint*>(Hud)})
+        {
+            const bool bCave = BP == Cave;
+            auto* Find = Fn(G,bCave ? UGameplayStatics::StaticClass() : UWidgetBlueprintLibrary::StaticClass(),
+                bCave ? TEXT("GetAllActorsOfClass") : TEXT("GetAllWidgetsOfClass"));
+            Find->FindPinChecked(bCave ? TEXT("ActorClass") : TEXT("WidgetClass"))->DefaultObject = BP->GeneratedClass;
+            auto* Loop = AddNode<UK2Node_MacroInstance>(G,0,0);
+            Loop->SetMacroGraph(Macro);
+            Loop->AllocateDefaultPins();
+            auto* Cast = AddNode<UK2Node_DynamicCast>(G,0,0);
+            Cast->TargetType = BP->GeneratedClass;
+            Cast->AllocateDefaultPins();
+            Cast->SetPurity(false);
+            if (!Connect(G,Flow,Find->FindPin(Exec))
+                || !Connect(G,Find->FindPin(Then),Loop->FindPin(TEXT("Exec")))
+                || !Connect(G,Find->FindPin(bCave ? TEXT("OutActors") : TEXT("FoundWidgets")),Loop->FindPin(TEXT("Array")))
+                || !Connect(G,Loop->FindPin(TEXT("Array Element")),Cast->GetCastSourcePin())
+                || !Connect(G,Loop->FindPin(TEXT("LoopBody")),Cast->GetExecPin())
+                || !Set(G,BP->GeneratedClass,Cast->GetCastResultPin(),Cast->GetValidCastPin(),Clamp->GetReturnValuePin())) { return 1; }
+            Flow = Loop->FindPin(TEXT("Completed"));
+        }
+        FKismetEditorUtilities::CompileBlueprint(Page);
+        if (Page->Status == BS_Error) { return 1; }
+        auto* Control = FindFProperty<FObjectProperty>(Page->GeneratedClass,Range);
+        if (!Control) { return 1; }
+        for (const FName Delegate : {FName(TEXT("OnValueChanged")),FName(TEXT("OnValueCommitted")),FName(TEXT("OnEndSliderMovement"))})
+        {
+            auto* Event = AddNode<UK2Node_ComponentBoundEvent>(G,0,0);
+            Event->InitializeComponentBoundEventParams(Control,FindFProperty<FMulticastDelegateProperty>(USpinBox::StaticClass(),Delegate));
+            Event->AllocateDefaultPins();
+            const bool bLive = Delegate == TEXT("OnValueChanged");
+            auto* CallApply = Fn(G,Page->GeneratedClass,bLive ? ApplyName : FName(TEXT("SaveRadarPreferences")));
+            if (!Connect(G,Event->FindPin(Then),CallApply->FindPin(Exec))
+                || (bLive && !Connect(G,Event->FindPin(TEXT("InValue")),CallApply->FindPin(TEXT("NewIntensity"))))) { return 1; }
+        }
+        int32 PersistenceGraphs = 0;
+        for (auto* Graph : Page->FunctionGraphs)
+        {
+            const bool bSave = Graph->GetFName() == TEXT("SaveRadarPreferences");
+            if (!bSave && Graph->GetFName() != TEXT("RestoreRadarPreferences")) { continue; }
+            TArray<UK2Node_DynamicCast*> Casts;
+            Graph->GetNodesOfClass(Casts);
+            TArray<UK2Node_CallFunction*> Calls;
+            Graph->GetNodesOfClass(Calls);
+            if (Casts.Num() != 1) { return 1; }
+            for (auto* N : Calls)
+            {
+                const FName Name = N->FunctionReference.GetMemberName();
+                if (Name == TEXT("SaveGameToSlot") || Name == TEXT("LoadGameFromSlot"))
+                {
+                    N->FindPinChecked(TEXT("SlotName"))->DefaultValue = TEXT("EnemyRadarExtendedPreferences");
+                }
+            }
+            auto* Data = Casts[0]->GetCastResultPin();
+            auto* Before = Casts[0]->GetValidCastPin();
+            const auto Next = Before->LinkedTo;
+            Before->BreakAllPinLinks();
+            auto* SpinValue = Get(Graph,Range,nullptr,nullptr);
+            if (bSave)
+            {
+                auto* Read = Fn(Graph,USpinBox::StaticClass(),TEXT("GetValue"));
+                if (!Connect(Graph,SpinValue,Read->FindPin(Self))) { return 1; }
+                Before = Set(Graph,Preferences->GeneratedClass,Data,Before,Read->GetReturnValuePin());
+            }
+            else
+            {
+                auto* Saved = Get(Graph,Range,Preferences->GeneratedClass,Data);
+                auto* Update = Fn(Graph,USpinBox::StaticClass(),TEXT("SetValue"));
+                auto* ApplySaved = Fn(Graph,Page->GeneratedClass,ApplyName);
+                if (!Connect(Graph,Before,Update->FindPin(Exec))
+                    || !Connect(Graph,SpinValue,Update->FindPin(Self))
+                    || !Connect(Graph,Saved,Update->FindPin(TEXT("NewValue")))
+                    || !Connect(Graph,Update->FindPin(Then),ApplySaved->FindPin(Exec))
+                    || !Connect(Graph,Saved,ApplySaved->FindPin(TEXT("NewIntensity")))) { return 1; }
+                Before = ApplySaved->FindPin(Then);
+            }
+            for (auto* Pin : Next) { if (!Connect(Graph,Before,Pin)) { return 1; } }
+            ++PersistenceGraphs;
+        }
+        if (PersistenceGraphs != 2) { return 1; }
+        if (bStyle)
+        {
+            auto** Graph = Hud->FunctionGraphs.FindByPredicate([](const auto* G){return G->GetFName()==TEXT("DrawRadarTeam");});
+            if (!Graph) { return 1; }
+            auto* Draw = *Graph;
+            TArray<UK2Node_CallFunction*> Calls;
+            Draw->GetNodesOfClass(Calls);
+            auto** Rotate = Calls.FindByPredicate([](const auto* N){
+                return N->FunctionReference.GetMemberName()==TEXT("SetRenderTransformAngle");
+            });
+            if (!Rotate) { return 1; }
+            auto* Target = (*Rotate)->FindPinChecked(Self);
+            auto* BrushFlow = (*Rotate)->FindPinChecked(Then);
+            if (Target->LinkedTo.Num()!=1 || BrushFlow->LinkedTo.Num()!=1) { return 1; }
+            auto* Next=BrushFlow->LinkedTo[0];
+            auto* Border=AddNode<UK2Node_DynamicCast>(Draw,4550,0);
+            Border->TargetType=UBorder::StaticClass();
+            Border->AllocateDefaultPins();
+            Border->SetPurity(false);
+            BrushFlow->BreakAllPinLinks();
+            if (!Connect(Draw,BrushFlow,Border->GetExecPin())
+                || !Connect(Draw,Target->LinkedTo[0],Border->GetCastSourcePin())
+                || !Connect(Draw,Border->GetInvalidCastPin(),Next)) { return 1; }
+            BrushFlow=Border->GetValidCastPin();
+            auto* Style=Fn(Draw,UKismetMathLibrary::StaticClass(),TEXT("Round"));
+            if (!Connect(Draw,Get(Draw,Range,nullptr,nullptr),Style->FindPin(TEXT("A")))) { return 1; }
+            for (int32 Index=0; Index<3; ++Index)
+            {
+                const TCHAR* Name=Index==0 ? TEXT("T_DirectionArc") : Index==1 ? TEXT("T_DirectionGlow") : TEXT("T_DirectionTip");
+                const FString Path=FString(TEXT("/Game/EnemyRadarExtended/"))+Name;
+                auto* Texture=LoadObject<UTexture2D>(nullptr,*(Path+TEXT(".")+Name));
+                if (!Texture && Index!=0)
+                {
+                    auto* Package=CreatePackage(*Path);
+                    Texture=NewObject<UTexture2D>(Package,Name,RF_Public|RF_Standalone);
+                    TArray<FColor> Pixels;
+                    for (int32 PixelY=0; PixelY<36; ++PixelY)
+                    {
+                        for (int32 X=0; X<136; ++X)
+                        {
+                            const float Along=(X+.5f)/2-34;
+                            const float Radial=174-(PixelY+.5f)/2;
+                            const float Offset=FMath::Sqrt(Along*Along+Radial*Radial)-165;
+                            const float FromArc=FMath::Abs(Offset);
+                            const float Peak=3.f+5.f*FMath::Max(0.f,1.f-FMath::Abs(Along)/9.f);
+                            const float End=FMath::Clamp(1-FMath::Abs(Along)/32,0.f,1.f);
+                            const float Alpha=Index==1
+                                ? FMath::Square(FMath::Clamp(1-FromArc/6,0.f,1.f))*FMath::Sqrt(End)
+                                : FMath::Clamp(FMath::Min(FMath::Min(Peak-Offset,Offset+3.f),31.f-FMath::Abs(Along)),0.f,1.f);
+                            Pixels.Emplace(255,255,255,FMath::RoundToInt(255*Alpha));
+                        }
+                    }
+                    if (Pixels[0].A!=0 || Pixels[18*136+68].A<180 || Pixels[18*136+135].A!=0) { return 1; }
+                    Texture->Source.Init(136,36,1,1,TSF_BGRA8,reinterpret_cast<const uint8*>(Pixels.GetData()));
+                    Texture->CompressionSettings=TC_EditorIcon;
+                    Texture->MipGenSettings=TMGS_NoMipmaps;
+                    Texture->PostEditChange();
+                    FAssetRegistryModule::AssetCreated(Texture);
+                    const FString File=FPackageName::LongPackageNameToFilename(Path,FPackageName::GetAssetPackageExtension());
+                    if (!UPackage::SavePackage(Package,Texture,RF_Public|RF_Standalone,*File)) { return 1; }
+                }
+                if (!Texture) { return 1; }
+                auto* ApplyBrush=Fn(Draw,UBorder::StaticClass(),TEXT("SetBrushFromTexture"));
+                ApplyBrush->FindPinChecked(TEXT("Texture"))->DefaultObject=Texture;
+                if (!Connect(Draw,Border->GetCastResultPin(),ApplyBrush->FindPin(Self))
+                    || !Connect(Draw,ApplyBrush->FindPin(Then),Next)) { return 1; }
+                if (Index==2)
+                {
+                    if (!Connect(Draw,BrushFlow,ApplyBrush->FindPin(Exec))) { return 1; }
+                    break;
+                }
+                auto* Match=Fn(Draw,UKismetMathLibrary::StaticClass(),TEXT("EqualEqual_IntInt"));
+                Match->FindPinChecked(TEXT("B"))->DefaultValue=LexToString(Index);
+                auto* Gate=AddNode<UK2Node_IfThenElse>(Draw,4800,Index*180);
+                Gate->AllocateDefaultPins();
+                if (!Connect(Draw,Style->GetReturnValuePin(),Match->FindPin(TEXT("A")))
+                    || !Connect(Draw,Match->GetReturnValuePin(),Gate->GetConditionPin())
+                    || !Connect(Draw,BrushFlow,Gate->FindPin(Exec))
+                    || !Connect(Draw,Gate->GetThenPin(),ApplyBrush->FindPin(Exec))) { return 1; }
+                BrushFlow=Gate->GetElsePin();
+            }
+        }
+        if (bSteady)
+        {
+            auto** Found = Hud->FunctionGraphs.FindByPredicate([](const auto* G) {
+                return G->GetFName() == TEXT("DrawRadarTeam");
+            });
+            if (!Found) { return 1; }
+            auto* Draw = *Found;
+            TArray<UK2Node_CallFunction*> Calls;
+            Draw->GetNodesOfClass(Calls);
+            auto** Point = Calls.FindByPredicate([](const auto* N) {
+                return N->FunctionReference.GetMemberName() == TEXT("MakeVector2D");
+            });
+            if (!Point) { return 1; }
+            for (const FName Axis : {FName(TEXT("X")),FName(TEXT("Y"))})
+            {
+                auto* Pin=(*Point)->FindPinChecked(Axis);
+                if (Pin->LinkedTo.Num()!=1) { return 1; }
+                auto* Original=Pin->LinkedTo[0];
+                Pin->BreakAllPinLinks();
+                auto* Round=Fn(Draw,UKismetMathLibrary::StaticClass(),TEXT("Round"));
+                auto* ToFloat=Fn(Draw,UKismetMathLibrary::StaticClass(),TEXT("Conv_IntToFloat"));
+                auto* Blend=Fn(Draw,UKismetMathLibrary::StaticClass(),TEXT("Lerp"));
+                if (!Connect(Draw,Original,Round->FindPin(TEXT("A")))
+                    || !Connect(Draw,Round->GetReturnValuePin(),ToFloat->FindPin(TEXT("InInt")))
+                    || !Connect(Draw,Original,Blend->FindPin(TEXT("A")))
+                    || !Connect(Draw,ToFloat->GetReturnValuePin(),Blend->FindPin(TEXT("B")))
+                    || !Connect(Draw,Get(Draw,Range,nullptr,nullptr),Blend->FindPin(TEXT("Alpha")))
+                    || !Connect(Draw,Blend->GetReturnValuePin(),Pin)) { return 1; }
+            }
+        }
+        if (bLimit)
+        {
+            auto** Found = Hud->FunctionGraphs.FindByPredicate([](const auto* G) {
+                return G->GetFName() == TEXT("DrawRadarTeam");
+            });
+            if (!Found) { return 1; }
+            auto* Draw = *Found;
+            TArray<UK2Node_CallFunction*> Calls;
+            Draw->GetNodesOfClass(Calls);
+            auto** Modulo = Calls.FindByPredicate([](const auto* N) {
+                return N->FunctionReference.GetMemberName() == TEXT("Percent_IntInt");
+            });
+            if (!Modulo) { return 1; }
+            auto* Input = (*Modulo)->FindPinChecked(TEXT("A"));
+            if (Input->LinkedTo.Num()!=1) { return 1; }
+            auto* Round = CastChecked<UK2Node_CallFunction>(Input->LinkedTo[0]->GetOwningNode());
+            auto* AngleInput = Round->FindPinChecked(TEXT("A"));
+            if (AngleInput->LinkedTo.Num()!=1) { return 1; }
+            auto* Divide = CastChecked<UK2Node_CallFunction>(AngleInput->LinkedTo[0]->GetOwningNode());
+            auto* Limit = Fn(Draw,UKismetMathLibrary::StaticClass(),TEXT("FClamp"));
+            Limit->FindPinChecked(TEXT("Min"))->DefaultValue=TEXT("1");
+            Limit->FindPinChecked(TEXT("Max"))->DefaultValue=TEXT("8");
+            auto* Whole = Fn(Draw,UKismetMathLibrary::StaticClass(),TEXT("Round"));
+            auto* ToFloat = Fn(Draw,UKismetMathLibrary::StaticClass(),TEXT("Conv_IntToFloat"));
+            auto* Width = Fn(Draw,UKismetMathLibrary::StaticClass(),TEXT("Divide_FloatFloat"));
+            Width->FindPinChecked(TEXT("A"))->DefaultValue=TEXT("360");
+            if (!Connect(Draw,Get(Draw,Range,nullptr,nullptr),Limit->FindPin(TEXT("Value")))
+                || !Connect(Draw,Limit->GetReturnValuePin(),Whole->FindPin(TEXT("A")))
+                || !Connect(Draw,Whole->GetReturnValuePin(),(*Modulo)->FindPin(TEXT("B")))
+                || !Connect(Draw,Whole->GetReturnValuePin(),ToFloat->FindPin(TEXT("InInt")))
+                || !Connect(Draw,ToFloat->GetReturnValuePin(),Width->FindPin(TEXT("B")))
+                || !Connect(Draw,Width->GetReturnValuePin(),Divide->FindPin(TEXT("B")))) { return 1; }
+        }
+        for (UBlueprint* BP : {Preferences,Cave,static_cast<UBlueprint*>(Hud),static_cast<UBlueprint*>(Page),Rig})
+        {
+            FKismetEditorUtilities::CompileBlueprint(BP);
+            auto* Pkg = BP->GetOutermost();
+            const auto File = FPackageName::LongPackageNameToFilename(Pkg->GetName(),FPackageName::GetAssetPackageExtension());
+            if (BP->Status == BS_Error || !UPackage::SavePackage(Pkg,BP,RF_Public | RF_Standalone,*File)) { return 1; }
+        }
+        return 0;
+    }
+
+    if (Params.Contains(TEXT("-AddHostileDistanceBrightness")))
+    {
+        auto* Hud = LoadObject<UWidgetBlueprint>(nullptr,TEXT("/Game/EnemyRadarExtended/WBP_EnemyRadar.WBP_EnemyRadar"));
+        if (!Hud) { return 1; }
+        auto** Found = Hud->FunctionGraphs.FindByPredicate([](const auto* G) { return G->GetFName()==TEXT("DrawRadarTeam"); });
+        if (!Found) { return 1; }
+        auto* Graph = *Found;
+        TArray<UK2Node_CallFunction*> Calls;
+        Graph->GetNodesOfClass(Calls);
+        const auto Find = [&](FName Name) -> UK2Node_CallFunction*
+        {
+            auto** Match = Calls.FindByPredicate([&](const auto* N) { return N->FunctionReference.GetMemberName()==Name; });
+            return Match ? *Match : nullptr;
+        };
+        auto* Position = Find(TEXT("SetPosition"));
+        auto* Slot = Find(TEXT("SlotAsCanvasSlot"));
+        auto* Children = Find(TEXT("GetAllChildren"));
+        auto* Delta = Find(TEXT("Subtract_VectorVector"));
+        const auto Self = UEdGraphSchema_K2::PN_Self;
+        const auto Exec = UEdGraphSchema_K2::PN_Execute;
+        const auto Then = UEdGraphSchema_K2::PN_Then;
+        if (!Position || !Slot || !Children || !Delta || Position->FindPinChecked(Then)->LinkedTo.Num()) { return 1; }
+        auto* Panel = Children->FindPinChecked(Self);
+        auto* Dot = Slot->FindPinChecked(TEXT("Widget"));
+        if (Panel->LinkedTo.Num()!=1 || Dot->LinkedTo.Num()!=1) { return 1; }
+        auto* Hostile = AddNode<UK2Node_VariableGet>(Graph,2850,300);
+        Hostile->VariableReference.SetSelfMember(TEXT("HostileDots"));
+        Hostile->AllocateDefaultPins();
+        const auto Math = [&](FName Name,int32 X,int32 Y) {
+            return Call(Graph,UKismetMathLibrary::StaticClass()->FindFunctionByName(Name),X,Y);
+        };
+        auto* IsHostile = Math(TEXT("EqualEqual_ObjectObject"),3080,200);
+        auto* Gate = AddNode<UK2Node_IfThenElse>(Graph,3330,0);
+        Gate->AllocateDefaultPins();
+        auto* Distance = Math(TEXT("VSizeXY"),2850,500);
+        auto* Strength = Math(TEXT("MapRangeClamped"),3120,500);
+        Strength->FindPinChecked(TEXT("InRangeA"))->DefaultValue=TEXT("0");
+        Strength->FindPinChecked(TEXT("InRangeB"))->DefaultValue=TEXT("1000");
+        Strength->FindPinChecked(TEXT("OutRangeA"))->DefaultValue=TEXT("1");
+        Strength->FindPinChecked(TEXT("OutRangeB"))->DefaultValue=TEXT("0.4");
+        auto* Apply = Call(Graph,UWidget::StaticClass()->FindFunctionByName(TEXT("SetRenderOpacity")),3570,0);
+        if (!Connect(Graph,Panel->LinkedTo[0],IsHostile->FindPin(TEXT("A")))
+            || !Connect(Graph,Hostile->GetValuePin(),IsHostile->FindPin(TEXT("B")))
+            || !Connect(Graph,Position->FindPin(Then),Gate->FindPin(Exec))
+            || !Connect(Graph,IsHostile->GetReturnValuePin(),Gate->GetConditionPin())
+            || !Connect(Graph,Delta->GetReturnValuePin(),Distance->FindPin(TEXT("A")))
+            || !Connect(Graph,Distance->GetReturnValuePin(),Strength->FindPin(TEXT("Value")))
+            || !Connect(Graph,Gate->GetThenPin(),Apply->FindPin(Exec))
+            || !Connect(Graph,Dot->LinkedTo[0],Apply->FindPin(Self))
+            || !Connect(Graph,Strength->GetReturnValuePin(),Apply->FindPin(TEXT("InOpacity")))) { return 1; }
+        FKismetEditorUtilities::CompileBlueprint(Hud);
+        auto* Package = Hud->GetOutermost();
+        const auto File = FPackageName::LongPackageNameToFilename(Package->GetName(),FPackageName::GetAssetPackageExtension());
+        return Hud->Status != BS_Error && UPackage::SavePackage(Package,Hud,RF_Public | RF_Standalone,*File) ? 0 : 1;
+    }
+
+
+    if (Params.Contains(TEXT("-ExcludeCaveLeeches")))
+    {
+        const TCHAR* Path = Params.Contains(TEXT("-Extended"))
+            ? TEXT("/Game/EnemyRadarExtended/InitCave.InitCave")
+            : TEXT("/Game/EnemyRadar/InitCave.InitCave");
+        auto* Cave = LoadObject<UBlueprint>(nullptr,Path);
+        auto* Leech = LoadObject<UClass>(nullptr,TEXT("/Script/FSD.CaveLeech"));
+        if (!Cave || !Leech || Cave->UbergraphPages.Num()!=1) { return 1; }
+        auto* Graph = Cave->UbergraphPages[0];
+        TArray<UK2Node_CallFunction*> Calls;
+        Graph->GetNodesOfClass(Calls);
+        auto** Match = Calls.FindByPredicate([](const auto* N) {
+            return N->FunctionReference.GetMemberName()==TEXT("ReadRadarTarget");
+        });
+        if (!Match) { return 1; }
+        auto* Read = *Match;
+        auto* Exec = Read->FindPinChecked(UEdGraphSchema_K2::PN_Execute);
+        auto* Target = Read->FindPinChecked(TEXT("Target"));
+        if (Exec->LinkedTo.Num()!=1 || Target->LinkedTo.Num()!=1) { return 1; }
+        auto* Before = Exec->LinkedTo[0];
+        auto* Filter = AddNode<UK2Node_DynamicCast>(Graph,Read->NodePosX-220,Read->NodePosY);
+        Filter->TargetType = Leech;
+        Filter->AllocateDefaultPins();
+        Filter->SetPurity(false);
+        Exec->BreakAllPinLinks();
+        if (!Connect(Graph,Before,Filter->GetExecPin())
+            || !Connect(Graph,Target->LinkedTo[0],Filter->GetCastSourcePin())
+            || !Connect(Graph,Filter->GetInvalidCastPin(),Exec)
+            || Filter->GetValidCastPin()->LinkedTo.Num()!=0) { return 1; }
+        FKismetEditorUtilities::CompileBlueprint(Cave);
+        auto* Package = Cave->GetOutermost();
+        const auto File = FPackageName::LongPackageNameToFilename(Package->GetName(),FPackageName::GetAssetPackageExtension());
+        return Cave->Status != BS_Error && UPackage::SavePackage(Package,Cave,RF_Public | RF_Standalone,*File) ? 0 : 1;
+    }
+
 
     if (Params.Contains(TEXT("-RetryExtendedHudMount")))
     {
@@ -1190,7 +1981,7 @@ int32 UEnemyRadarAuthoringCommandlet::Main(const FString& Params)
     if (Params.Contains(TEXT("-BindRadarOpacity")))
     {
         UWidgetBlueprint* Page = LoadObject<UWidgetBlueprint>(nullptr, TEXT("/Game/EnemyRadar/WBP_RadarSettings.WBP_RadarSettings"));
-        UClass* Radar = LoadObject<UClass>(nullptr, TEXT("/Game/EnemyRadar/WBP_EnemyRadar.WBP_EnemyRadar_C"));
+        UClass* Radar = LoadObject<UClass>(nullptr, TEXT("/Game/EnemyRadarExtended/WBP_EnemyRadar.WBP_EnemyRadar_C"));
         UBlueprint* Macros = LoadObject<UBlueprint>(nullptr, TEXT("/Engine/EditorBlueprintResources/StandardMacros.StandardMacros"));
         if (!Page || !Radar || !Macros || Page->UbergraphPages.Num() != 1) { return 1; }
         UEdGraph* ForEach = nullptr;
@@ -2020,7 +2811,7 @@ int32 UEnemyRadarAuthoringCommandlet::Main(const FString& Params)
     if (Params.Contains(TEXT("-WireRadarDots")))
     {
         UBlueprint* Blueprint = LoadObject<UBlueprint>(nullptr, TEXT("/Game/EnemyRadar/InitCave.InitCave"));
-        UClass* Hud = LoadObject<UClass>(nullptr, TEXT("/Game/EnemyRadar/WBP_EnemyRadar.WBP_EnemyRadar_C"));
+        UClass* Hud = LoadObject<UClass>(nullptr, TEXT("/Game/EnemyRadarExtended/WBP_EnemyRadar.WBP_EnemyRadar_C"));
         UFunction* Draw = Hud ? Hud->FindFunctionByName(TEXT("DrawRadarTeam")) : nullptr;
         if (!Blueprint || Blueprint->UbergraphPages.Num() != 1 || !Draw)
         {
@@ -2184,7 +2975,7 @@ int32 UEnemyRadarAuthoringCommandlet::Main(const FString& Params)
     if (Params.Contains(TEXT("-MountRadarHud")))
     {
         UBlueprint* Blueprint = LoadObject<UBlueprint>(nullptr, TEXT("/Game/EnemyRadar/InitCave.InitCave"));
-        UClass* RadarHud = LoadObject<UClass>(nullptr, TEXT("/Game/EnemyRadar/WBP_EnemyRadar.WBP_EnemyRadar_C"));
+        UClass* RadarHud = LoadObject<UClass>(nullptr, TEXT("/Game/EnemyRadarExtended/WBP_EnemyRadar.WBP_EnemyRadar_C"));
         if (!Blueprint || Blueprint->UbergraphPages.Num() != 1 || !RadarHud)
         {
             return 1;

@@ -1,4 +1,4 @@
-# Enemy Radar Extended source (0.1.3)
+# Enemy Radar Extended source (0.1.6)
 
 Enemy Radar is a Deep Rock Galactic mod with a circular radar with an adjustable horizontal range of 10 to 25 metres (default 10). Mod Hub exposes positioning, refresh rate, radar and marker size and opacity, friendly marks, and the border. Preferences persist in the EnemyRadarExtendedPreferences save slot.
 
@@ -16,7 +16,6 @@ Set $ue to the UE 4.27 Engine directory and $project to the full path of FSD.upr
 
 ```powershell
 & "$ue/Build/BatchFiles/Build.bat" FSDEditor Win64 Development "-Project=$project" -WaitMutex
-& "$ue/Binaries/Win64/UE4Editor-Cmd.exe" $project -run=EnemyRadarAuthoring -ValidateRadarDots -unattended -nullrhi -nosound
 
 $cook = Join-Path (Get-Location) 'Saved/EnemyRadarExtendedCook'
 & "$ue/Binaries/Win64/UE4Editor-Cmd.exe" $project -run=Cook -TargetPlatform=WindowsNoEditor "-CookDir=$PWD/Content/EnemyRadarExtended" "-OutputDir=$cook" -CookNoMaps -NoDefaultMaps -SkipCookingEditorContent -unattended -nullrhi -nosound
@@ -35,3 +34,5 @@ Create an UnrealPak response file mapping the cooked FSD/AssetRegistry.bin to ..
 Enemy Radar was inspired by the earlier EnemyRadar mod and developed with AI assistance. Obtain the template, Unreal Engine, game, and Mod Hub from their respective projects.
 
 The Extended edition uses its own Unreal asset path. Enable only one radar edition at a time to avoid overlapping HUDs. The editable assets already include the range, landing check, and HUD mounting retry changes.
+
+Directional warnings follow nearby enemies around the crosshair. In Mod Hub, adjust intensity, maximum arc count, and arc style. The radar excludes Cave Leeches.
